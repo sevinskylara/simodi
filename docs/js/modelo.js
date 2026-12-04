@@ -330,7 +330,25 @@ var Modelo = (function () {
     }
     var prev = d.muestras.length ? d.muestras[d.muestras.length - 1] : null;
 
-    if (prev) {
+    // Registro del buffer del equipo más viejo que lo último que hay: se
+    // intercala en el historial sin tocar el acumulado ni el estado actual.
+    var tLect = lectura.t || Date.now();
+    var viejo = lectura.origen === 'buffer' && prev && tLect < prev.t;
+    var volTotalViejo = 0;
+    if (viejo) {
+      var ant = null;
+      for (var k = d.muestras.length - 1; k >= 0; k--) {
+        if (d.muestras[k].t <= tLect) { ant = d.muestras[k]; break; }
+      }
+      if (ant) {
+        var dv = volMl - ant.volMl;
+        volTotalViejo = ant.volTotalMl + (dv > 0 ? dv : 0);
+      } else {
+        volTotalViejo = d.muestras[0].volTotalMl || 0;
+      }
+    }
+
+    if (prev && !viejo) {
       var delta = volMl - prev.volMl;
       if (delta < -40) {
         // Caída brusca de peso: se vació la bolsa o se cambió el colector.
@@ -346,13 +364,14 @@ var Modelo = (function () {
       t: lectura.t || Date.now(),
       pesoG: lectura.pesoG,
       volMl: volMl,
-      volTotalMl: d.volTotalMl,
+      volTotalMl: viejo ? volTotalViejo : d.volTotalMl,
       tempC: lectura.tempC,
       rgb: lectura.rgb === undefined ? [240, 224, 90] : lectura.rgb,   // null = sin sensor de color
       bat: lectura.bat === undefined ? d.bat : lectura.bat,
       rssi: lectura.rssi === undefined ? d.rssi : lectura.rssi,
       origen: lectura.origen || 'enlace'
     };
+    if (lectura.horaAprox) m.horaAprox = true;
 
     d.muestras.push(m);
     // Las muestras del búfer pueden llegar desordenadas: se reordena por tiempo.
@@ -361,6 +380,7 @@ var Modelo = (function () {
     d.ultimoDato = Math.max(d.ultimoDato || 0, m.t);
     d.ultimoContacto = Date.now();   // reloj de pared: mide el silencio del enlace
     d.reloj = Math.max(d.reloj || 0, m.t);
+    if (viejo) { podar(d); return m; }   // historial: no cambia el estado actual
     d.bat = m.bat; d.rssi = m.rssi;
     if (lectura.fuente !== undefined) d.fuente = lectura.fuente;
     if (lectura.origen === 'enlace' || lectura.origen === 'buffer') {

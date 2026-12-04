@@ -23,8 +23,24 @@
      fallas .. "BALANZA" "TEMP" "COLOR" "BOLSA_VACIADA"
    También se aceptan tramas viejas con "peso" (g) y "rgb":[r,g,b].
 
-   Trama de recuperación tras un corte (el ESP32 guarda en su memoria y
-   reenvía todo junto al reconectar):
+   Firmware SIMODI_completo_flash (además de lo anterior):
+     "arr" ....... número de encendido del equipo
+     "ts" ........ hora real (epoch en s) o null
+     "temp_hab" .. 1 = temperatura vesical habilitada, 0 = deshabilitada
+     "bat_baja" .. true | false | null (null = sin batería)
+     "buf" ....... registros guardados en la flash sin confirmar
+
+   Registros del buffer local (flash del ESP32), uno por línea:
+     {"serie":"URO-0001","hist":1,"seq":57,"ev":0,"arr":2,"t":3420,"ts":null,
+      "vol":380,"total":498,"dh":42,"temp":36.9,"temp_hab":1,...}
+   No son el estado actual: se guardan en el historial (ordenados por hora)
+   pero no cambian alarmas ni el estado del equipo. Se descartan repetidos
+   por "seq" y se confirman escribiendo "ACK:<seq>" en la característica.
+
+   Comandos que la central escribe en el equipo (Bluetooth):
+     "HORA:<epoch>" al conectarse | "ACK:<seq>" | "TEMP:1" / "TEMP:0"
+
+   Trama de recuperación vieja (equipo con WebSocket):
      {"serie":"URO-0001","lote":[{...},{...},...]}
 
    Resiliencia: reconexión con espera exponencial, muestras marcadas como
@@ -80,7 +96,8 @@ var Conexion = (function () {
     else if (Array.isArray(obj.color) && obj.color.length === 3) rgb = obj.color;
 
     var t = primero(obj, ['t', 'ts', 'tiempo', 'time']);
-    if (t === null) t = Date.now();
+    if (obj._tMs !== undefined) t = obj._tMs;    // registro del buffer: hora ya calculada
+    else if (t === null) t = Date.now();
     else if (t < 1e12) t = t * 1000;             // llegó en segundos
     // Un ESP32 sin RTC manda milisegundos desde el arranque: se reancla al reloj de la PC.
     if (t < 1e12) t = Date.now();
@@ -95,7 +112,9 @@ var Conexion = (function () {
 
     // "bat":null = el equipo no tiene batería conectada (está enchufado).
     var batRaw = primero(obj, ['bat', 'bateria', 'battery']);
-    var sinBateria = ('bat' in obj) && obj.bat === null;
+    // Firmware nuevo: "bat_baja": true | false | null (null = sin batería).
+    var sinBateria = (('bat' in obj) && obj.bat === null) ||
+                     (('bat_baja' in obj) && obj.bat_baja === null);
     if (sinBateria) fuente = 'red';
 
     var temp = primero(obj, ['temp', 'temp_c', 'tempC', 'temperatura']);
@@ -118,6 +137,8 @@ var Conexion = (function () {
         dh: dh === null ? null : Number(dh),
         total: total === null ? null : Number(total),
         estado: obj.estado || null,
+        // Temperatura vesical habilitada en el equipo (si no lo manda: sí)
+        tempHab: !(obj.temp_hab === 0 || obj.temp_hab === false),
         alarmas: Array.isArray(obj.alarmas) ? obj.alarmas.map(String) : [],
         fallas: Array.isArray(obj.fallas) ? obj.fallas.map(String) : []
       },
@@ -148,10 +169,136 @@ var Conexion = (function () {
     return d;
   }
 
+  /* ================== Buffer local del equipo (flash) ==================
+     El ESP32 no tiene reloj de hora real. Cada registro trae:
+       ts  = hora real si el equipo ya la conocía (la central se la manda
+             con "HORA:<epoch>" al conectarse)
+       arr = número de encendido, t = segundos desde ese encendido
+     Si no trae ts, se ubica con la última muestra en vivo del mismo
+     encendido ("ancla"). Si es de un encendido anterior, se supone que ese
+     encendido terminó cuando empezó el siguiente (hora aproximada). */
+  var anclas = {};       // serie -> { arr, t (s del equipo), ms (reloj de la PC) }
+  var pendientes = {};   // serie -> registros que esperan un ancla
+  var histTanda = 0, timerTanda = null;
+
+  function recibirHistorial(obj) {
+    var serie = obj.serie || st.serieVista || 'URO-REAL';
+    var seq = Number(obj.seq) || 0;
+    if (seq) programarAck(seq);                  // se confirma aunque ya estuviera
+    var d = dispositivoDe(serie);
+    if (seq && d.ultimoSeq && seq <= d.ultimoSeq) return;   // repetido
+    if (seq) d.ultimoSeq = seq;
+
+    var ms = horaDeRegistro(serie, obj);
+    if (ms === null) {                           // todavía no se sabe la hora
+      (pendientes[serie] = pendientes[serie] || []).push(obj);
+      return;
+    }
+    ingresarHist(d, obj, ms, false);
+  }
+
+  function horaDeRegistro(serie, o) {
+    if (o.ts) return o.ts * 1000;
+    var a = anclas[serie];
+    if (a && o.arr === a.arr) return a.ms - (a.t - o.t) * 1000;
+    return null;
+  }
+
+  function ingresarHist(d, o, ms, aprox) {
+    o._tMs = ms;
+    var l = normalizar(o);
+    if (!l) return;
+    l.origen = 'buffer';
+    l.horaAprox = !!aprox;
+    Modelo.ingresarMuestra(d.id, l);
+    st.recuperadas++;
+    histTanda++;
+    clearTimeout(timerTanda);
+    timerTanda = setTimeout(function () {
+      if (histTanda) log(histTanda + ' registros recuperados de la memoria de ' + d.serie, 'enlace');
+      histTanda = 0;
+      avisar();
+    }, 3000);
+  }
+
+  /* Se llama con cada muestra en vivo: ubica los registros que esperaban */
+  function vaciarPendientes(serie) {
+    var lista = pendientes[serie], a = anclas[serie];
+    if (!lista || !lista.length || !a) return;
+    pendientes[serie] = [];
+    var d = dispositivoDe(serie);
+
+    var grupos = {};
+    lista.forEach(function (o) { (grupos[o.arr] = grupos[o.arr] || []).push(o); });
+    var arrs = Object.keys(grupos).map(Number).sort(function (x, y) { return y - x; });
+    var inicioSiguiente = a.ms - a.t * 1000;     // cuándo arrancó el encendido actual
+
+    var ubicados = [];                           // [registro, hora, aproximada]
+    arrs.forEach(function (arr) {
+      var regs = grupos[arr];
+      if (arr === a.arr) {
+        regs.forEach(function (o) { ubicados.push([o, a.ms - (a.t - o.t) * 1000, false]); });
+        return;
+      }
+      var tMax = Math.max.apply(null, regs.map(function (o) { return o.t; }));
+      regs.forEach(function (o) { ubicados.push([o, inicioSiguiente - (tMax - o.t) * 1000, true]); });
+      inicioSiguiente -= tMax * 1000;
+      log(regs.length + ' registros de ' + d.serie + ' son de antes de un reinicio del equipo: ' +
+          'hora aproximada (no se sabe cuánto duró el corte)', 'enlace');
+    });
+    // Se cargan del más viejo al más nuevo para que el acumulado quede bien
+    ubicados.sort(function (x, y) { return x[1] - y[1]; });
+    ubicados.forEach(function (u) { ingresarHist(d, u[0], u[1], u[2]); });
+  }
+
+  /* ================ Comandos hacia el equipo (Bluetooth) ================ */
+  var colaEscritura = Promise.resolve();
+  var ackMax = 0, ackEnviado = 0, timerAck = null;
+
+  function enviarComando(texto) {
+    if (!bleCarac || st.tipo !== 'bluetooth' || st.estado !== 'conectado') return Promise.resolve(false);
+    var car = bleCarac;
+    var datos = new TextEncoder().encode(texto);
+    // Web Bluetooth no admite dos escrituras a la vez: se encolan
+    colaEscritura = colaEscritura.then(function () {
+      var p = car.writeValueWithResponse ? car.writeValueWithResponse(datos) : car.writeValue(datos);
+      return p.then(function () { return true; },
+                    function (e) { console.warn('BLE: no se pudo enviar ' + texto, e); return false; });
+    });
+    return colaEscritura;
+  }
+
+  /* Confirma lo recibido; junta los ACK (uno cada 0,4 s como mucho) */
+  function programarAck(seq) {
+    if (seq > ackMax) ackMax = seq;
+    if (timerAck) return;
+    timerAck = setTimeout(function () {
+      timerAck = null;
+      if (ackMax <= ackEnviado) return;
+      var s = ackMax;
+      enviarComando('ACK:' + s).then(function (ok) {
+        if (ok && s > ackEnviado) ackEnviado = s;
+        else if (!ok) programarAck(s);           // reintenta
+      });
+    }, 400);
+  }
+
+  /* Habilitar / deshabilitar la temperatura vesical del equipo conectado */
+  function puedeEnviar(serie) {
+    return !!bleCarac && st.tipo === 'bluetooth' && st.estado === 'conectado' &&
+           (!st.serieVista || st.serieVista === serie);
+  }
+  function setTemperatura(serie, habilitar) {
+    if (!puedeEnviar(serie)) return Promise.resolve(false);
+    return enviarComando(habilitar ? 'TEMP:1' : 'TEMP:0');
+  }
+
   /* Punto de entrada único: todo lo que llega por cualquier transporte. */
   function recibir(texto) {
     var obj;
     try { obj = JSON.parse(texto); } catch (e) { return; }
+
+    if (obj.hist) { recibirHistorial(obj); return; }
 
     var lote = obj.lote || obj.buffer || obj.muestras;
     if (Array.isArray(lote)) {
@@ -176,10 +323,14 @@ var Conexion = (function () {
     if (!lectura) return;
     var disp = dispositivoDe(lectura.serie);
     st.serieVista = lectura.serie;
+    if (obj.arr !== undefined && typeof obj.t === 'number') {
+      anclas[lectura.serie] = { arr: obj.arr, t: obj.t, ms: Date.now() };
+    }
     st.recibidas++;
     st.ultimoMensaje = Date.now();
     disp.estado = 'en-linea';
     Modelo.ingresarMuestra(disp.id, lectura);
+    vaciarPendientes(lectura.serie);
   }
 
   /* Reensambla líneas: BLE y serie parten el JSON en trozos. */
@@ -287,6 +438,9 @@ var Conexion = (function () {
       .then(function () {
         st.estado = 'conectado'; st.intentos = 0; st.detalle = 'BLE · notificaciones activas';
         log('Enlace Bluetooth establecido'); avisar();
+        // El equipo no tiene reloj: se le manda la hora para fechar su memoria
+        ackMax = 0; ackEnviado = 0;
+        enviarComando('HORA:' + Math.floor(Date.now() / 1000));
       })
       .catch(function (e) {
         st.estado = 'error'; st.detalle = e.message || 'No se pudo emparejar'; avisar();
@@ -388,6 +542,7 @@ var Conexion = (function () {
 
   return {
     abrir: abrir, desconectar: desconectar, estado: estado, alCambiar: alCambiar,
-    cargaManual: cargaManual, recibir: recibir
+    cargaManual: cargaManual, recibir: recibir,
+    setTemperatura: setTemperatura, puedeEnviar: puedeEnviar
   };
 })();
