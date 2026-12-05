@@ -203,8 +203,12 @@ var U = (function () {
     } else if (nivel === 'alta') {
       tono(700, .16, 0);
       tono(700, .16, .24);
+    } else if (nivel === 'media') {
+      // como el equipo: 3 pulsos de 200 ms separados 200 ms
+      tono(560, .2, 0); tono(560, .2, .4); tono(560, .2, .8);
     } else {
-      tono(560, .14, 0);
+      // baja / técnica: 2 pulsos
+      tono(480, .2, 0); tono(480, .2, .4);
     }
   }
 

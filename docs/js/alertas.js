@@ -18,6 +18,8 @@ var Alertas = (function () {
   var porResolver = {};      // codigo -> { desde } activa pero la condición ya no se cumple
   var ORDEN = { critica: 0, alta: 1, media: 2, tecnica: 3 };
   var oyentes = [];
+  var sonido = { nivel: null, t: 0 };
+  var REPITE_MS = { critica: 6000, alta: 6000, media: 7000, tecnica: 20000 };
 
   /* Una lectura ruidosa aislada (temperatura, color) puede cruzar un umbral
      por un instante y volver enseguida. Para no abrir y cerrar la misma
@@ -28,6 +30,31 @@ var Alertas = (function () {
   /* Diuresis baja en mL/h, igual que el firmware (UMBRAL_DH_MLH):
      ultima hora < 30 mL/h y promedio de 6 h < 30 mL/h. Sin peso. */
   var DH_UMBRAL_MLH = 30;
+
+  /* Nombres que manda el firmware -> [prioridad, título, detalle].
+     Prioridades iguales a PRIO_AL / PRIO_FA del firmware. */
+  var ALARMAS_EQUIPO = {
+    BOLSA_LLENA: ['media', 'Bolsa llena', 'el equipo informa la bolsa llena. Vaciarla y apretar TARE.'],
+    OLIGURIA:    ['media', 'Diuresis baja (1 h)', 'diuresis de la última hora por debajo del umbral del equipo'],
+    OLIGURIA_6H: ['media', 'Diuresis baja (promedio 6 h)', 'promedio de las últimas 6 h por debajo del umbral del equipo'],
+    COLOR:       ['media', 'Color anómalo (rojizo)', 'el equipo detectó orina rojiza. Se reconoce con ALARMA en el equipo.'],
+    FIEBRE:      ['media', 'Fiebre', 'temperatura vesical por encima de 38 °C'],
+    BATERIA:     ['tecnica', 'Batería baja', 'el equipo informa batería baja. Conectar a la red.']
+  };
+  var FALLAS_EQUIPO = {
+    BALANZA:       ['media', 'Falla de la balanza', 'la celda de carga no responde. El volumen puede no estar actualizado.'],
+    BOLSA_VACIADA: ['tecnica', 'Bolsa vaciada sin tara', 'el peso bajó mucho. Si se vació o cambió la bolsa, apretar TARE.'],
+    COLOR:         ['tecnica', 'Falla del sensor de color', 'el sensor de color no responde.'],
+    TEMP:          ['tecnica', 'Falla del sensor de temperatura', 'termistor en corto, desconectado o fuera de rango.'],
+    MEMORIA:       ['tecnica', 'Falla de la memoria del equipo', 'no se puede guardar el búfer en la flash.'],
+    CONFIG_TEMP:   ['media', 'Falta configurar la temperatura', 'responder en el equipo si se mide la temperatura vesical (TARE = sí, ALARMA = no).']
+  };
+  function detalleEquipo(nom, m, txt) {
+    var e = m.equipo || {};
+    if (nom === 'OLIGURIA' && e.dh !== null && e.dh !== undefined) return txt + ' (' + U.num(e.dh, 0) + ' mL/h).';
+    if (nom === 'FIEBRE' && m.tempC !== null && m.tempC !== undefined) return txt + ' (' + U.num(m.tempC, 1) + ' °C).';
+    return txt + (/[.)]$/.test(txt) ? '' : '.');
+  }
 
   /* ------------------------- Reglas por cama ------------------------- */
   function reglas(m) {
@@ -55,21 +82,24 @@ var Alertas = (function () {
       a('sinpaciente', 'tecnica', 'Dispositivo sin paciente',
         d.serie + ' está midiendo pero no tiene paciente vinculado.');
     }
-    /* ---- Fallas y avisos que informa el propio equipo (firmware) ---- */
+    /* ---- Equipo real: la central muestra EXACTAMENTE lo que manda el ESP32 ----
+       Cada nombre de "alarmas" y "fallas" del firmware se muestra con la misma
+       prioridad que tiene en el equipo (IEC 60601-1-8): MEDIA -> 'media',
+       BAJA -> 'tecnica'. La central no calcula alarmas propias para el equipo
+       real; solo agrega "Sin señal" (si se corta el enlace el ESP32 no puede
+       avisar) y "Dispositivo sin paciente". */
     var eq = m.equipo || { alarmas: [], fallas: [] };
-    if (d.tipo === 'real' && eq.fallas) {
-      if (eq.fallas.indexOf('BALANZA') >= 0)
-        a('falla-balanza', 'media', 'Falla de la balanza',
-          d.serie + ': la celda de carga no responde. El volumen mostrado puede no estar actualizado.');
-      if (eq.fallas.indexOf('TEMP') >= 0)
-        a('falla-temp', 'tecnica', 'Falla del sensor de temperatura',
-          d.serie + ': termistor en corto, desconectado o fuera de rango.');
-      if (eq.fallas.indexOf('COLOR') >= 0)
-        a('falla-color', 'tecnica', 'Falla del sensor de color',
-          d.serie + ': el sensor de color no responde. No se está evaluando el color.');
-      if (eq.fallas.indexOf('BOLSA_VACIADA') >= 0)
-        a('bolsa-vaciada', 'tecnica', 'Bolsa vaciada sin tara',
-          d.serie + ': el peso bajó mucho. Si se vació o cambió la bolsa, apretar TARE en el equipo.');
+    if (d.tipo === 'real') {
+      (eq.alarmas || []).forEach(function (nom) {
+        var def = ALARMAS_EQUIPO[nom] || ['media', 'Alarma del equipo: ' + nom, ''];
+        a('eq-al-' + nom, def[0], def[1], d.serie + ': ' + detalleEquipo(nom, m, def[2]));
+      });
+      (eq.fallas || []).forEach(function (nom) {
+        if (nom === 'SIN_CENTRAL') return;     // si llega el dato, la central está conectada
+        var def = FALLAS_EQUIPO[nom] || ['tecnica', 'Falla del equipo: ' + nom, ''];
+        a('eq-fa-' + nom, def[0], def[1], d.serie + ': ' + def[2]);
+      });
+      return out;
     }
 
     if (m.sinBateria) {
@@ -260,7 +290,22 @@ var Alertas = (function () {
       if (al.reconocida) return;
       if (!sonar || ORDEN[al.nivel] < ORDEN[sonar.nivel]) sonar = al;
     });
-    if (sonar && sonar.nivel !== 'tecnica') U.alarma(sonar.nivel);
+    // Sonido como el equipo: suena la prioridad más alta sin silenciar y se
+    // repite (MEDIA cada 7 s, BAJA/técnica cada 20 s) mientras siga activa.
+    var peor = null;
+    Object.keys(activas).forEach(function (cod) {
+      var al = activas[cod];
+      if (al.reconocida || al.tipo === 'sinpaciente') return;
+      if (!peor || ORDEN[al.nivel] < ORDEN[peor.nivel]) peor = al;
+    });
+    if (!peor) { sonido.nivel = null; }
+    else {
+      var periodo = REPITE_MS[peor.nivel] || 20000;
+      if (sonido.nivel !== peor.nivel || (sonar && !sonar.reconocida) || ahora - sonido.t >= periodo) {
+        U.alarma(peor.nivel);
+        sonido.nivel = peor.nivel; sonido.t = ahora;
+      }
+    }
 
     if (nuevas.length) oyentes.forEach(function (f) { f(nuevas); });
     return nuevas;
