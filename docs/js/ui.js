@@ -262,8 +262,8 @@ var UI = (function () {
         '<div class="mini-datos">' +
           '<div class="mini' + claseTempMini(m.tempC) + '">' +
             '<div class="mini-val">' +
-              (m.tempC === null ? '—' : U.num(m.tempC, 1)) +
-              '<small>°C</small>' +
+              (m.tempDeshab ? 'Deshab.'
+                : (m.tempC === null ? '—' : U.num(m.tempC, 1)) + '<small>°C</small>') +
             '</div>' +
           '</div>' +
           '<div class="mini' + (m.color && m.color.estado !== 'ok' ? ' alerta' : '') + '">' +
@@ -521,8 +521,10 @@ var UI = (function () {
     U.$('#chipBuffer').classList.toggle('oculto', bufferPend === 0);
 
     if (bufferPend) {
+      // Modo real: mismo número que el aviso (lo recuperado en esta conexión)
+      var nRec = (Modelo.estado.modo !== 'piloto' && Conexion.estado().recuperadas) || bufferPend;
       U.$('#chipBuffer').querySelector('.chip-txt').textContent =
-        bufferPend + ' recuperadas del búfer';
+        nRec + ' recuperadas del búfer';
     }
 
     var btnSonido = U.$('#btnSonido');
@@ -833,10 +835,10 @@ var UI = (function () {
 
       resVal(
         'Temperatura',
-        m.tempC === null
+        m.tempDeshab ? 'Deshabilitada' : m.tempC === null
           ? (fallaEquipo(m, 'TEMP') ? 'Falla' : '—')
           : U.num(m.tempC, 1) + ' <small>°C</small>',
-        'máx. 6 h: ' +
+        m.tempDeshab ? 'no se mide en este equipo' : 'máx. 6 h: ' +
           (m.tempMax6h !== null
             ? U.num(m.tempMax6h, 1) + ' °C'
             : '—'),

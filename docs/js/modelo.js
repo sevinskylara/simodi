@@ -516,14 +516,34 @@ var Modelo = (function () {
     var ms = d.muestras;
     if (ms.length < 2) return null;
     var fin = ms[ms.length - 1].t;
-    var ini = fin - minutos * 60000;
-    var spanDisponible = (fin - ms[0].t) / 60000;
-    if (spanDisponible < E.medicion.ventanaMinimaMin) return null;
-    if (ini < ms[0].t) ini = ms[0].t;
-    var horas = (fin - ini) / 3600000;
-    if (horas <= 0) return null;
-    var dv = ms[ms.length - 1].volTotalMl - volumenEn(ms, ini);
-    return Math.max(0, dv) / horas;
+    var c = cobertura(ms, fin - minutos * 60000, fin);
+    // Solo cuenta el tiempo con datos: las horas en que el equipo estuvo
+    // apagado o sin enlace no se toman como "0 mL".
+    if (c.horas * 60 < E.medicion.ventanaMinimaMin) return null;
+    return c.ml / c.horas;
+  }
+
+  /* Huecos: si entre dos muestras pasaron más de HUECO_MAX_MS, no se sabe
+     qué pasó en el medio (equipo apagado, sin enlace) y ese tramo queda
+     "sin datos": no se interpola volumen ni se cuenta como tiempo medido. */
+  var HUECO_MAX_MS = 5 * 60000;
+
+  /* Volumen producido y horas con datos dentro de [t0, t1]. */
+  function cobertura(ms, t0, t1) {
+    var ml = 0, horasCub = 0;
+    for (var i = 1; i < ms.length; i++) {
+      var a = ms[i - 1], b = ms[i];
+      if (b.t <= t0) continue;
+      if (a.t >= t1) break;
+      var dt = b.t - a.t;
+      if (dt <= 0 || dt > HUECO_MAX_MS) continue;
+      var x0 = Math.max(a.t, t0), x1 = Math.min(b.t, t1);
+      if (x1 <= x0) continue;
+      var f = (x1 - x0) / dt;
+      ml += Math.max(0, b.volTotalMl - a.volTotalMl) * f;
+      horasCub += (x1 - x0) / 3600000;
+    }
+    return { ml: ml, horas: horasCub };
   }
 
   /* Serie de diuresis por hora de reloj (para el gráfico de barras). */
@@ -542,12 +562,12 @@ var Modelo = (function () {
       var t0 = t1 - 3600000;
       var bucket = { t0: t0, t1: t1, ml: null, mlH: null, parcial: false, sinDatos: true };
       if (hayDatos && t1 >= ms[0].t) {
-        var a = volumenEn(ms, Math.max(t0, ms[0].t));
-        var b = volumenEn(ms, Math.min(t1, fin));
-        var fraccion = (Math.min(t1, fin) - Math.max(t0, ms[0].t)) / 3600000;
+        // Solo el tiempo con datos (los huecos sin enlace no cuentan como 0 mL)
+        var cub = cobertura(ms, t0, t1);
+        var fraccion = cub.horas;
         if (fraccion > 0.08) {                        // hora demasiado incompleta: se descarta igual
-          bucket.ml = Math.max(0, b - a);
-          bucket.mlH = Math.max(0, b - a) / fraccion; // normalizado a hora completa
+          bucket.ml = cub.ml;
+          bucket.mlH = cub.ml / fraccion;             // normalizado a hora completa
           bucket.parcial = fraccion < 0.95;
           bucket.sinDatos = false;
         }
@@ -574,6 +594,8 @@ var Modelo = (function () {
     if (ms.length < 2) return 0;
     var fin = ms[ms.length - 1];
     for (var i = ms.length - 2; i >= 0; i--) {
+      // Un hueco sin datos corta la cuenta: no se sabe si hubo flujo
+      if (ms[i + 1].t - ms[i].t > HUECO_MAX_MS) return (fin.t - ms[i + 1].t) / 60000;
       if (fin.volTotalMl - ms[i].volTotalMl > 1.5) {
         return (fin.t - ms[i + 1].t) / 60000;
       }
@@ -592,6 +614,9 @@ var Modelo = (function () {
     var ultima = ms.length ? ms[ms.length - 1] : null;
     var ahora = d.reloj || Date.now();
     var pesoKg = p ? p.pesoKg : null;
+    // Equipo real: se muestra lo que mide el ESP32 (total y temperatura habilitada)
+    var eqReal = d.tipo === 'real' && d.equipo ? d.equipo : null;
+    var tempDeshab = !!(eqReal && eqReal.tempHab === false);
 
     var mlH1 = tasaMlH(d, E.medicion.ventanaDiuresisMin);
     var mlHInst = tasaMlH(d, E.medicion.ventanaInstantMin);
@@ -609,7 +634,7 @@ var Modelo = (function () {
       sinSenalSeg: d.ultimoContacto ? (Date.now() - d.ultimoContacto) / 1000 : Infinity,
 
       volBolsaMl: ultima ? ultima.volMl : null,
-      volTotalMl: d.volTotalMl,
+      volTotalMl: (eqReal && eqReal.total !== null && eqReal.total !== undefined) ? eqReal.total : d.volTotalMl,
       llenado: ultima ? U.clamp(ultima.volMl / E.medicion.capacidadBolsaML, 0, 1) : 0,
 
       mlH: mlH1, mlHInst: mlHInst, mlH6: mlH6, mlH24: mlH24,
@@ -620,7 +645,8 @@ var Modelo = (function () {
       umbralPoliuriaMlH: pesoKg ? CFG.umbrales.poliuria * pesoKg : null,
 
       buckets: buckets,
-      tempC: ultima ? ultima.tempC : null,
+      tempC: (ultima && !tempDeshab) ? ultima.tempC : null,
+      tempDeshab: tempDeshab,
       tempMax6h: null,
       color: (ultima && ultima.rgb) ? U.clasificarColor(ultima.rgb) : null,
       bat: d.bat, rssi: d.rssi,
@@ -636,7 +662,7 @@ var Modelo = (function () {
     // Temperatura máxima y muestras reconstruidas en las últimas 6 h
     var t6 = ahora - 6 * 3600000, i;
     for (i = ms.length - 1; i >= 0 && ms[i].t >= t6; i--) {
-      if (ms[i].tempC !== null && ms[i].tempC !== undefined &&
+      if (!tempDeshab && ms[i].tempC !== null && ms[i].tempC !== undefined &&
           (m.tempMax6h === null || ms[i].tempC > m.tempMax6h)) m.tempMax6h = ms[i].tempC;
       if (ms[i].origen === 'buffer') m.muestrasBuffer++;
     }

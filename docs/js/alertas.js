@@ -7,6 +7,8 @@
    condición desaparece.
 
    Niveles:  critica > alta > media > tecnica
+   Equivalencia con el firmware (IEC 60601-1-8): MEDIA -> 'media',
+   BAJA -> 'tecnica'. El firmware no usa ALTA, asi que las camas no la usan.
    ===================================================================== */
 
 var Alertas = (function () {
@@ -57,7 +59,7 @@ var Alertas = (function () {
     var eq = m.equipo || { alarmas: [], fallas: [] };
     if (d.tipo === 'real' && eq.fallas) {
       if (eq.fallas.indexOf('BALANZA') >= 0)
-        a('falla-balanza', 'alta', 'Falla de la balanza',
+        a('falla-balanza', 'media', 'Falla de la balanza',
           d.serie + ': la celda de carga no responde. El volumen mostrado puede no estar actualizado.');
       if (eq.fallas.indexOf('TEMP') >= 0)
         a('falla-temp', 'tecnica', 'Falla del sensor de temperatura',
@@ -75,18 +77,20 @@ var Alertas = (function () {
     } else if (d.tipo === 'real') {
       /* igual que el firmware: solo avisa cuando manda la alarma BATERIA */
       if (eq.alarmas && eq.alarmas.indexOf('BATERIA') >= 0)
-        a('bateria', 'alta', 'Batería baja', d.serie + ': el equipo informa batería baja. Conectar a la red.');
+        a('bateria', 'tecnica', 'Batería baja', d.serie + ': el equipo informa batería baja. Conectar a la red.');
     } else if (m.bat <= U_.bateriaBaja) {
       // Piloto: igual que el equipo, sin porcentaje
-      a('bateria', 'alta', 'Batería baja', d.serie + ': batería baja. Conectar a la red.');
+      a('bateria', 'tecnica', 'Batería baja', d.serie + ': batería baja. Conectar a la red.');
     }
 
     /* ---- Bolsa colectora ---- */
     var llenaEquipo = eq.alarmas && eq.alarmas.indexOf('BOLSA_LLENA') >= 0;
-    if (m.llenado >= U_.bolsaCritica || llenaEquipo) {
-      a('bolsa', 'alta', 'Bolsa llena',
+    // Equipo real: solo la alarma que manda el ESP32 (BOLSA_LLENA)
+    var llenaWeb = d.tipo !== 'real' && m.llenado >= U_.bolsaCritica;
+    if (llenaWeb || llenaEquipo) {
+      a('bolsa', 'media', 'Bolsa llena',
         'Colector al ' + Math.round(m.llenado * 100) + ' % (' + U.num(m.volBolsaMl, 0) + ' mL). Vaciar ahora: la medición se pierde si rebalsa.');
-    } else if (m.llenado >= U_.bolsaAviso) {
+    } else if (d.tipo !== 'real' && m.llenado >= U_.bolsaAviso) {
       a('bolsa', 'media', 'Bolsa próxima al límite',
         'Colector al ' + Math.round(m.llenado * 100) + ' %. Programar el vaciado.');
     }
@@ -98,17 +102,17 @@ var Alertas = (function () {
        equipo coinciden. En las camas piloto se usa el umbral de config. */
     if (d.tipo === 'real') {
       if (eq.alarmas && eq.alarmas.indexOf('FIEBRE') >= 0) {
-        a('temp', 'alta', 'Fiebre',
+        a('temp', 'media', 'Fiebre',
           (m.tempC !== null ? U.num(m.tempC, 1) + ' °C medidos en la vejiga. ' : '') + 'Alarma informada por el equipo.');
       }
     } else if (m.tempC !== null && m.tempC > U_.tempFebril) {
       // Piloto: misma regla que el firmware (FIEBRE por encima de 38 °C)
-      a('temp', 'alta', 'Fiebre', U.num(m.tempC, 1) + ' °C medidos en la vejiga.');
+      a('temp', 'media', 'Fiebre', U.num(m.tempC, 1) + ' °C medidos en la vejiga.');
     }
 
     /* ---- Color (clasificación del equipo: Normal / Anómalo) ---- */
     if (m.color && m.color.clave === 'anomalo') {
-      a('color', 'alta', 'Color anómalo (rojizo)', m.color.detalle);
+      a('color', 'media', 'Color anómalo (rojizo)', m.color.detalle);
     }
 
     /* ---- Diuresis del equipo real ----
@@ -117,12 +121,12 @@ var Alertas = (function () {
        u "OLIGURIA_6H" (promedio de las ultimas 6 h < 30 mL/h). */
     if (d.tipo === 'real') {
       if (eq.alarmas && eq.alarmas.indexOf('OLIGURIA') >= 0) {
-        a('oliguria', 'alta', 'Diuresis baja (1 h)',
+        a('oliguria', 'media', 'Diuresis baja (1 h)',
           'El equipo informa diuresis de la última hora por debajo de ' + DH_UMBRAL_MLH + ' mL/h' +
           (m.equipo && m.equipo.dh !== null && m.equipo.dh !== undefined ? ' (' + U.num(m.equipo.dh, 0) + ' mL/h)' : '') + '.');
       }
       if (eq.alarmas && eq.alarmas.indexOf('OLIGURIA_6H') >= 0) {
-        a('oliguria6h', 'alta', 'Diuresis baja (promedio 6 h)',
+        a('oliguria6h', 'media', 'Diuresis baja (promedio 6 h)',
           'El equipo informa un promedio de las últimas 6 h por debajo de ' + DH_UMBRAL_MLH + ' mL/h' +
           (m.mlH6 !== null && m.mlH6 !== undefined ? ' (' + U.num(m.mlH6, 0) + ' mL/h)' : '') + '.');
       }
@@ -131,11 +135,11 @@ var Alertas = (function () {
 
     /* ---- Diuresis de las camas piloto: mismos umbrales que el firmware ---- */
     if (m.mlH !== null && m.mlH !== undefined && m.mlH < DH_UMBRAL_MLH) {
-      a('oliguria', 'alta', 'Diuresis baja (1 h)',
+      a('oliguria', 'media', 'Diuresis baja (1 h)',
         U.num(m.mlH, 0) + ' mL/h en la última hora (umbral ' + DH_UMBRAL_MLH + ' mL/h).');
     }
     if (m.mlH6 !== null && m.mlH6 !== undefined && m.mlH6 < DH_UMBRAL_MLH) {
-      a('oliguria6h', 'alta', 'Diuresis baja (promedio 6 h)',
+      a('oliguria6h', 'media', 'Diuresis baja (promedio 6 h)',
         U.num(m.mlH6, 0) + ' mL/h promedio en las últimas 6 h (umbral ' + DH_UMBRAL_MLH + ' mL/h).');
     }
 

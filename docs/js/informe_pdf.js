@@ -203,7 +203,7 @@ var InformePDF = (function () {
       ['Promedio 24 h', diu(m.mlH24, m.mlKgH24)],
       ['Volumen acumulado', U.num(m.volTotalMl, 0) + ' mL'],
       ['Volumen en bolsa', U.num(m.volBolsaMl, 0) + ' / ' + U.num(Modelo.estado.medicion.capacidadBolsaML, 0) + ' mL'],
-      ['Temperatura', (m.tempC !== null ? U.num(m.tempC, 1) + ' °C' : '—') +
+      ['Temperatura', m.tempDeshab ? 'Deshabilitada en el equipo' : (m.tempC !== null ? U.num(m.tempC, 1) + ' °C' : '—') +
         (m.tempMax6h !== null ? ' (máx. 6 h: ' + U.num(m.tempMax6h, 1) + ' °C)' : '')],
       ['Color', m.color ? m.color.nombre : '—'],
       ['Estadio KDIGO (diuresis)', 'No aplica (alarmas por los umbrales del equipo)'],

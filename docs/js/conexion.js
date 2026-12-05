@@ -437,6 +437,7 @@ var Conexion = (function () {
       })
       .then(function () {
         st.estado = 'conectado'; st.intentos = 0; st.detalle = 'BLE · notificaciones activas';
+        st.recibidas = 0; st.recuperadas = 0;      // los contadores son de esta conexión
         log('Enlace Bluetooth establecido'); avisar();
         // El equipo no tiene reloj: se le manda la hora para fechar su memoria
         ackMax = 0; ackEnviado = 0;
@@ -460,6 +461,7 @@ var Conexion = (function () {
       .then(function (p) { puertoSerie = p; return p.open({ baudRate: 115200 }); })
       .then(function () {
         st.estado = 'conectado'; st.intentos = 0; st.detalle = 'USB · 115200 baudios';
+        st.recibidas = 0; st.recuperadas = 0;
         log('Enlace serie establecido'); avisar();
         var dec = new TextDecoderStream();
         puertoSerie.readable.pipeTo(dec.writable).catch(function () { });
