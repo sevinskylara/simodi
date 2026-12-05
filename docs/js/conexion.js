@@ -140,7 +140,10 @@ var Conexion = (function () {
         // Temperatura vesical habilitada en el equipo (si no lo manda: sí)
         tempHab: !(obj.temp_hab === 0 || obj.temp_hab === false),
         alarmas: Array.isArray(obj.alarmas) ? obj.alarmas.map(String) : [],
-        fallas: Array.isArray(obj.fallas) ? obj.fallas.map(String) : []
+        fallas: Array.isArray(obj.fallas) ? obj.fallas.map(String) : [],
+        // Reconocidas con ALARMA en el equipo y pausa de audio restante (s)
+        rec: Array.isArray(obj.rec) ? obj.rec.map(String) : [],
+        pausa: Number(obj.pausa) || 0
       },
       origen: 'enlace'
     };

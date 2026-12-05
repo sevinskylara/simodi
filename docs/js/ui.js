@@ -835,7 +835,7 @@ var UI = (function () {
 
       resVal(
         'Temperatura',
-        m.tempDeshab ? 'Deshabilitada' : m.tempC === null
+        m.tempDeshab ? 'Deshab.' : m.tempC === null
           ? (fallaEquipo(m, 'TEMP') ? 'Falla' : '—')
           : U.num(m.tempC, 1) + ' <small>°C</small>',
         m.tempDeshab ? 'no se mide en este equipo' : 'máx. 6 h: ' +

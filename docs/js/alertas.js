@@ -63,10 +63,10 @@ var Alertas = (function () {
     var cama = m.cama, p = m.paciente, d = m.dispositivo;
     var ref = cama.etiqueta;
 
-    function a(tipo, nivel, titulo, detalle) {
+    function a(tipo, nivel, titulo, detalle, mudo) {
       out.push({
         codigo: cama.id + ':' + tipo, camaId: cama.id, ref: ref, tipo: tipo,
-        nivel: nivel, titulo: titulo, detalle: detalle
+        nivel: nivel, titulo: titulo, detalle: detalle, mudo: !!mudo
       });
     }
 
@@ -90,14 +90,20 @@ var Alertas = (function () {
        avisar) y "Dispositivo sin paciente". */
     var eq = m.equipo || { alarmas: [], fallas: [] };
     if (d.tipo === 'real') {
+      // Lo que se reconoció o pausó con ALARMA en el equipo tampoco suena acá
+      var enPausa = (eq.pausa || 0) > 0;
       (eq.alarmas || []).forEach(function (nom) {
         var def = ALARMAS_EQUIPO[nom] || ['media', 'Alarma del equipo: ' + nom, ''];
-        a('eq-al-' + nom, def[0], def[1], d.serie + ': ' + detalleEquipo(nom, m, def[2]));
+        var rec = (eq.rec || []).indexOf(nom) >= 0;
+        a('eq-al-' + nom, def[0], def[1],
+          d.serie + ': ' + detalleEquipo(nom, m, def[2]) +
+          (rec ? ' Reconocida en el equipo (recordatorio cada 15 min).' : enPausa ? ' Audio en pausa en el equipo.' : ''),
+          rec || enPausa);
       });
       (eq.fallas || []).forEach(function (nom) {
         if (nom === 'SIN_CENTRAL') return;     // si llega el dato, la central está conectada
         var def = FALLAS_EQUIPO[nom] || ['tecnica', 'Falla del equipo: ' + nom, ''];
-        a('eq-fa-' + nom, def[0], def[1], d.serie + ': ' + def[2]);
+        a('eq-fa-' + nom, def[0], def[1], d.serie + ': ' + def[2], enPausa);
       });
       return out;
     }
@@ -228,7 +234,7 @@ var Alertas = (function () {
 
         var prev = activas[al.codigo];
         if (prev) {
-          prev.titulo = al.titulo; prev.detalle = al.detalle;
+          prev.titulo = al.titulo; prev.detalle = al.detalle; prev.mudo = al.mudo;
           if (ORDEN[al.nivel] < ORDEN[prev.nivel]) {
             // Un empeoramiento reabre la alerta aunque estuviera reconocida.
             prev.nivel = al.nivel; prev.reconocida = false;
@@ -287,7 +293,7 @@ var Alertas = (function () {
     // Sonido: sólo la más grave de las nuevas, y sólo si no está reconocida.
     var sonar = null;
     nuevas.forEach(function (al) {
-      if (al.reconocida) return;
+      if (al.reconocida || al.mudo) return;
       if (!sonar || ORDEN[al.nivel] < ORDEN[sonar.nivel]) sonar = al;
     });
     // Sonido como el equipo: suena la prioridad más alta sin silenciar y se
@@ -295,7 +301,7 @@ var Alertas = (function () {
     var peor = null;
     Object.keys(activas).forEach(function (cod) {
       var al = activas[cod];
-      if (al.reconocida || al.tipo === 'sinpaciente') return;
+      if (al.reconocida || al.mudo || al.tipo === 'sinpaciente') return;
       if (!peor || ORDEN[al.nivel] < ORDEN[peor.nivel]) peor = al;
     });
     if (!peor) { sonido.nivel = null; }
